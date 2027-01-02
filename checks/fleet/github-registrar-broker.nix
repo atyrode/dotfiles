@@ -2,7 +2,7 @@
 # its behaviour against a fake GitHub (./github-registrar-broker-test.py: names pinned
 # to the caller's host, labels from the broker's configuration, a foreign name or
 # runner ID refused, the group's confinement read back, the hourly cap), and its
-# wiring: dev-01 as declared enables the Phase 1 canary for ci-03 alone (with the
+# wiring: dev-01 as declared serves ci-02 and ci-03 (with the
 # prompted `github-registrar-app` generator, 0400 for `gh-registrar`), nothing at all
 # when `appKeyFile` is null nor on any other host, and once all CI hosts are listed,
 # one account, one socket and one forced command per CI host, from that host's own
@@ -147,22 +147,26 @@ assert lib.assertMsg
   (
     dev.config.atyrode.githubRegistrarBroker.appKeyFile == keyFile
     && dev.config.atyrode.githubRegistrarBroker.clientId == "Iv23liGkGCoubQ1MuT2S"
-    && lib.attrNames dev.config.atyrode.githubRegistrarBroker.hosts == [ "ci-03" ]
+    &&
+      lib.attrNames dev.config.atyrode.githubRegistrarBroker.hosts == [
+        "ci-02"
+        "ci-03"
+      ]
     && !appGenerator.share
     && appGenerator.prompts.private-key.type == "multiline-hidden"
     && appGenerator.files.private-key.secret
     && appGenerator.files.private-key.owner == "gh-registrar"
     && appGenerator.files.private-key.group == "gh-registrar"
     && appGenerator.files.private-key.mode == "0400"
+    && dev.config.users.users ? ci-reg-ci-02
     && dev.config.users.users ? ci-reg-ci-03
     && !(dev.config.users.users ? ci-reg-ci-01)
-    && !(dev.config.users.users ? ci-reg-ci-02)
+    && dev.config.systemd.sockets ? github-registrar-broker-ci-02
     && dev.config.systemd.sockets ? github-registrar-broker-ci-03
     && !(dev.config.systemd.sockets ? github-registrar-broker-ci-01)
-    && !(dev.config.systemd.sockets ? github-registrar-broker-ci-02)
     && failing dev == [ ]
   )
-  "dev-01 as declared enables the Phase 1 canary for ci-03 alone with the prompted github-registrar-app key";
+  "dev-01 as declared serves ci-02 and ci-03, not ci-01, with the prompted github-registrar-app key";
 assert lib.assertMsg (lib.all (
   c:
   !(c.config.systemd.services ? github-registrar-broker)

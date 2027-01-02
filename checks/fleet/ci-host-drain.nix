@@ -5,8 +5,8 @@
 # built from the host's own slot list, flag and token paths, and is at a fixed
 # /etc path, never on PATH. The script itself runs against a fake GitHub and a
 # fake systemctl, and the units' shipped conditions are evaluated by systemd.
-# With the host's registrar on (myparcelle.ciHost.registrar, off on every host
-# today), the same script reads and deletes runners through the registrar's
+# With the host's registrar on (myparcelle.ciHost.registrar, on ci-02 and
+# ci-03), the same script reads and deletes runners through the registrar's
 # verbs against a fake registrar command: see ./ci-host-drain-registrar-test.py;
 # the declared vars, and the slot's mint and forget steps, change with it.
 {
@@ -57,7 +57,7 @@ let
     !(lib.any (
       p: lib.hasInfix "myparcelle-ci-drain" (toString p)
     ) nixosConfigs.${name}.config.environment.systemPackages);
-  # ci-03 enables the registrar in Phase 1; ci-01 and ci-02 keep their GitHub tokens until Phase 2.
+  # ci-02 and ci-03 register through dev-01; ci-01 keeps its GitHub token until it moves too.
   registrarHosts = lib.filter (
     name: nixosConfigs.${name}.config.myparcelle.ciHost.registrar.enable
   ) ciHosts;
@@ -214,17 +214,16 @@ assert lib.assertMsg (lib.all gated ciHosts)
   "every CI runner slot must carry both !<its lease> and !${flag} in ConditionPathExists";
 assert lib.assertMsg (lib.all skipsOnFlag ciHosts)
   "every CI runner slot must carry ExecCondition = test ! -e ${flag}: Restart=always does not re-check ConditionPathExists";
-assert lib.assertMsg
-  (
-    tokenHosts == [
-      "ci-01"
+assert lib.assertMsg (
+  tokenHosts == [ "ci-01" ]
+  &&
+    registrarHosts == [
       "ci-02"
+      "ci-03"
     ]
-    && registrarHosts == [ "ci-03" ]
-    && lib.all registrarOff tokenHosts
-    && lib.all (name: registrarOnFor nixosConfigs.${name}.config) registrarHosts
-  )
-  "ci-03 enables myparcelle.ciHost.registrar (Phase 1 canary); ci-01 and ci-02 keep their GitHub token var";
+  && lib.all registrarOff tokenHosts
+  && lib.all (name: registrarOnFor nixosConfigs.${name}.config) registrarHosts
+) "ci-02 and ci-03 enable myparcelle.ciHost.registrar; ci-01 keeps its GitHub token var";
 assert lib.assertMsg (lib.all registrarOn ciHosts)
   "with the registrar on, a CI host declares no GitHub token var, and a root-only generated registrar key with a published public half";
 assert lib.assertMsg (lib.all offPath ciHosts)

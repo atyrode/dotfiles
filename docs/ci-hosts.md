@@ -110,8 +110,8 @@ bump its digest in the module.
 
 ### CI host registrar
 
-`myparcelle.ciHost.registrar.enable` (default `false`; enabled on `ci-03` as
-the Phase 1 canary, `ci-01` and `ci-02` move in Phase 2) moves
+`myparcelle.ciHost.registrar.enable` (default `false`; enabled on `ci-02` and
+`ci-03`, while `ci-01` moves later) moves
 runner registration off the host's own GitHub token and onto dev-01's
 [registrar](secrets.md#ci-registrar-github-app), for
 [#1198](https://github.com/atyrode/dotfiles/issues/1198). It changes only the

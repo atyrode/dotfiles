@@ -28,8 +28,8 @@
 # rule) until `appKeyFile` is set. When `appKeyFile` is the Clan var path
 # (`/run/secrets/vars/github-registrar-app/private-key`) and Clan is imported, this
 # module declares the prompted `github-registrar-app` generator (0400 for `gh-registrar`).
-# Phase 1 of atyrode/dotfiles#1198 enables dev-01 for ci-03 only (lib/configurations.nix);
-# ci-01 and ci-02 move in Phase 2. docs/secrets.md#ci-registrar-github-app holds the setup.
+# dev-01 serves ci-02 and ci-03 (lib/configurations.nix, atyrode/dotfiles#1198); ci-01 moves
+# later. docs/secrets.md#ci-registrar-github-app holds the setup.
 {
   config,
   lib,

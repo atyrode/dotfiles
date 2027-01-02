@@ -184,6 +184,23 @@ an alert, shows a silent host. `--dry-run` after the configuration path
 prints the sample instead of sending it. For a live, on-host view, `btop`
 comes with the base profile (`modules/home/profiles/base.nix`).
 
+### Root file system on dev-01
+
+The root partition and its ext4 file system take all the room the drive has
+(`fleet/machines/dev-01/boot.nix`). Activating the configuration grows them
+while they are in use. Every start looks again, so a drive enlarged later is
+taken in by the next restart. One percent stays reserved for root. `df -h /` and
+`systemctl status growpart systemd-growfs-root root-reserve` show the result.
+
+There is no way back in place: a mounted ext4 cannot shrink. Take a snapshot of
+the whole drive first, with the machine off, or accept a rebuild as the way
+back. `disko.nix` refuses to install on a drive of another size than it names,
+so a new size is written there in the same change.
+
+`nix build .#checks.x86_64-linux.dev-01-root-growth` does it on a made-up
+machine: the same layout on a drive that has doubled, activation without a
+restart, then a start on a drive enlarged once more.
+
 ### State backup on dev-01
 
 [`modules/nixos/dev-01-state-backup.nix`](../modules/nixos/dev-01-state-backup.nix)

@@ -19,7 +19,7 @@ in
 
       test -L '${targetDisk}'
       test "$(readlink -f '${targetDisk}')" = /dev/vda
-      test "$(cat /sys/class/block/vda/size)" = 2147483648
+      test "$(cat /sys/class/block/vda/size)" = 4294967296
 
       command -v lsblk >/dev/null 2>&1
       disk_names="$(

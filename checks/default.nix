@@ -487,6 +487,10 @@ let
       inherit pkgs;
       hostConfig = canonicalNixosConfigs.dev-01;
     };
+    dev-01-root-growth = import ./fleet/dev-01-root-growth.nix {
+      inherit pkgs;
+      hostConfig = canonicalNixosConfigs.dev-01;
+    };
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };

@@ -30,6 +30,10 @@ in
       "suid-sgid-wrappers.service"
       "home-manager-${utils.escapeSystemdPath host.username}.service"
     ];
+    # A restart unmounts every checkout while agents work in them, and the next
+    # daemon loads each one before it mounts. A switch therefore keeps the
+    # running daemon; a new version or unit takes effect at its next start.
+    restartIfChanged = false;
     unitConfig = {
       RequiresMountsFor = host.homeDirectory;
       # A daemon that cannot mount (no helper, busy mountpoint) would loop on

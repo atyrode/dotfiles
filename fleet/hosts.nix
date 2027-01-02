@@ -42,6 +42,10 @@
     username = "alex";
     homeDirectory = "/home/alex";
     hostname = "dev-01";
+    # true installs the switch for SSH on the private network only, still open,
+    # and has the fleet reach this host by its overlay name
+    # (docs/hosts.md § Private SSH).
+    privateSsh = false;
     # The Nix daemon trusts the operator explicitly because clan copies a
     # closure to this machine before activation escalates, and passwordless
     # sudo already makes that account root-equivalent.

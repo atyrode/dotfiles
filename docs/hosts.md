@@ -158,6 +158,38 @@ register its public half
 (`sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`)
 under a new key id.
 
+### Private SSH
+
+`privateSsh` on `dev-01`'s entry in [`fleet/hosts.nix`](../fleet/hosts.nix) is
+`false`: SSH answers on every network, and nothing below exists on the machine.
+Set to `true`, it does two things and still closes nothing:
+
+- deployments and the OMP auth broker's tunnels reach the host as
+  `dev-01.fleet`, so apply every operator machine too;
+- [`modules/nixos/ssh-private.nix`](../modules/nixos/ssh-private.nix) installs
+  the switch.
+
+```sh
+sudo systemctl start ssh-private-try    # close; opens again by itself after ten minutes
+sudo systemctl start ssh-private-keep   # confirm: needs a new login over the private network since the trial began
+sudo systemctl start ssh-private-open   # open again, at once
+journalctl -u 'ssh-private*' -o cat     # what they saw
+```
+
+- Closed, port 22 answers the fleet overlay, the machine itself (preview
+  deployments connect from here) and the addresses of the hosts in
+  [`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix), which are not on the overlay.
+  Established connections stay up. Web and WireGuard ports do not change.
+- A reboot ends a trial; a confirmed state survives it. Setting `privateSsh`
+  back to `false`, or booting a generation from before it, opens SSH.
+- When the overlay is down, go through a CI host:
+  `ssh -J alex@ci-01.tyrode.dev alex@dev-01.tyrode.dev`.
+- The first connection to `dev-01.fleet` from a device must show the fingerprint
+  of [the pinned host key](../fleet/machines/dev-01/ssh-host-ed25519.pub);
+  deployments and the tunnels refuse a name they do not know yet.
+- `nix build .#checks.x86_64-linux.ssh-private` runs the switch in a VM: who is
+  answered, the unconfirmed trial, the confirmation and a reboot in each state.
+
 ### Machine metrics
 
 `dev-01`, the CI hosts and `wsl` run

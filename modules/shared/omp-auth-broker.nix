@@ -13,7 +13,7 @@
 # other machine keeps an SSH local-forward to it. The SSH target is derived the
 # way clan reaches that machine -- `<username>@<hostname>.<domain>` from the
 # registry and the machine's own address.nix, exactly as modules/nixos/vps.nix
-# derives `targetHost` -- so moving the broker is one line here and no other
+# derives `targetHost`, `privateSsh` included -- so moving the broker is one line here and no other
 # module ever names a host.
 {
   config,
@@ -32,7 +32,9 @@ let
     hosts.${inventory.host}
       or (throw "fleet/auth-broker.json names ${inventory.host}, which fleet/hosts.nix does not register");
   brokerAddress = import (../../fleet/machines + "/${inventory.host}/address.nix");
-  target = "${broker.username}@${broker.hostname}.${brokerAddress.domain}";
+  target = "${broker.username}@${broker.hostname}.${
+    if broker.privateSsh or false then "fleet" else brokerAddress.domain
+  }";
 
   # Stated from sops-nix's fixed layout rather than read from clan, for the
   # reason omp-session-archive.nix gives: clan reports a path only once the value

@@ -157,8 +157,10 @@ If the unit reports that the socket is already listening:
    with `sudo systemctl start ovnfs.service`. Confirm the PIDs now match
    before resuming checkout commands.
 
-Before restarting the unit or switching to a generation that changes it,
-leave active checkouts. The unit signals only its own daemon. If the first
+A switch keeps the running daemon when its package or unit changes
+(`restartIfChanged = false`), so the change takes effect at the unit's next
+start. Before restarting the unit, or rolling back to a generation without
+that setting, leave active checkouts. The unit signals only its own daemon. If the first
 SIGTERM cannot unmount because the mount is busy, a second SIGTERM lets
 ovnfs force the unmount and finish flushing. systemd kills a daemon that
 still does not exit by the deadline; the next start detaches a stale mount.

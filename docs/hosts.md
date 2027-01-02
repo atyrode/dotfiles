@@ -196,11 +196,21 @@ live files, retaken daily), and the hand-placed credentials: `~/.ssh`, the
 Cloudflare Access token, `~/.config/myparcelle`, the myParcelle env files in
 `~/.config/atyrode`, the unmanaged user units and their secret drop-ins in
 `~/.config/systemd/user`, `~/.posthog/credentials.json` and the CI runner
-tokens. Out: tool logins, caches and sessions (the [session
+tokens. The text of the agents' working notes in `~/ratify` is in as a masked
+copy (below). Out: tool logins, caches and sessions (the [session
 archive](agent-tools.md) covers sessions), and the hosted-dev Keycloak
 database, whose realm `hosted-dev-identity.mjs` provisions from the myParcelle
 repository. The CI hosts have no state worth a backup: their host keys are
 minted again at install, as for any rebuilt machine.
+
+No repository holds those notes. Right before each backup,
+`dev-01-notes-copy.service` writes the text of the folders that the module names
+to `/var/lib/dev-01-state-backup/notes`. Pictures, databases and collected data
+over 4 MiB stay out. Plot numbers and mail addresses in their usual spellings,
+and files embedded in text, are masked, because each can lead to a person and
+nothing can be deleted from this backup later; a plot written in words is not.
+If a folder is missing or cannot be read, the copy fails and drops nothing; a
+file that cannot be read keeps its last copy. The backup runs all the same.
 
 The backup credential cannot delete data, and no key on a fleet machine can
 delete the backup. Cellar has no per-key scopes, but it enforces S3 bucket
@@ -238,7 +248,9 @@ Operating it: `systemctl list-timers restic-backups-dev-01-state` and
 weekly `restic-check-dev-01-state` runs `restic check` over a tenth of the pack
 data. The repository is never pruned: the set is about 330 MB today, mostly the
 sealed dumps, and a new dump adds about its own size because encrypted data does
-not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year. If listing `v1/locks/` ever slows, the owner can add a
+not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year. The
+notes' text took 12 MB at first, then 1.4 MB for an hour of work. If listing
+`v1/locks/` ever slows, the owner can add a
 lifecycle rule there (`NoncurrentVersionExpiration` and
 `ExpiredObjectDeleteMarker`) to drop the old lock versions and markers.
 Restore drill, quarterly and after any change here, one file into a scratch
@@ -252,10 +264,15 @@ sudo rm -rf /tmp/restore
 ```
 
 On a rebuilt machine, restore the host key, `credential.secret`, the workspace
-directories and the signing key the same way with `--target / --ownership-by-name`
-(the workspace and ACME accounts' numeric IDs are not fixed) before the first
-apply, with the password from `clan vars get dev-01 dev-01-state-backup-password/password`.
+directories, the signing key and `/var/lib/dev-01-state-backup` the same way with
+`--target / --ownership-by-name` (the workspace and ACME accounts' numeric IDs
+are not fixed) before the first apply, with the password from
+`clan vars get dev-01 dev-01-state-backup-password/password`. Without the last
+one the next backup holds no notes; the snapshots before it still do.
 A restored database snapshot is `/var/lib/dev-01-state-backup/sqlite/<name>.db`.
+The notes' text is in `/var/lib/dev-01-state-backup/notes`: copy it back to
+`~/ratify` and make the scripts executable again. Until then `dev-01-notes-copy`
+fails, as it should, and drops nothing.
 
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173
 and `auth.myparcelle.tyrode.dev` from port 8082. Caddy owns TLS; the

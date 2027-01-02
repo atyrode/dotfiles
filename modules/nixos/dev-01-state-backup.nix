@@ -16,7 +16,10 @@
 #     database is not a consistent database;
 #   - hand-placed credentials a login or a clan var cannot reissue: ~/.ssh
 #     (the deploy keys), the Cloudflare Access token, the myParcelle env files
-#     and the CI runner's tokens.
+#     and the CI runner's tokens;
+#   - the text of the agents' working notes, which no repository holds. They
+#     are never backed up as they lie there: dev-01-notes-copy.py puts a copy
+#     into the stage, masked, because nothing can be deleted afterwards.
 # Tool logins (gh, clever, codex, claude), caches and sessions are out: a login
 # flow reissues the former and the session archive already holds the latter.
 # One deliberate exception: the myparcelle-dev account's gh login
@@ -94,6 +97,20 @@ let
     "${homeDirectory}/.local/share/myparcelle-backup-keys"
     "${homeDirectory}/.local/state/myparcelle-production-backups"
     stage
+  ];
+
+  # A folder's own files, or with "/**" those of every folder below it too.
+  # Everything else there is left out: pictures, databases, raw evidence.
+  notes = "${homeDirectory}/ratify";
+  notePlaces = [
+    "."
+    "state"
+    "state/moved"
+    "state/moved/letters/**"
+    "state/moved/orders/**"
+    "state/moved/verdicts/**"
+    "forms/**"
+    "accepted/**"
   ];
 
   databases = {
@@ -200,6 +217,26 @@ in
       OnCalendar = "hourly";
       RandomizedDelaySec = "10m";
       Persistent = true;
+    };
+  };
+
+  # Runs ahead of each backup. A failed copy is reported like any failed unit,
+  # and the backup runs all the same, with the copy of the run before.
+  systemd.services.dev-01-notes-copy = {
+    description = "Copy the text of the working notes for the state backup";
+    wantedBy = [ "restic-backups-dev-01-state.service" ];
+    before = [ "restic-backups-dev-01-state.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      # The backup waits for it, and a oneshot has no time limit of its own.
+      TimeoutStartSec = "10min";
+      User = username;
+      StateDirectory = "dev-01-state-backup/notes";
+      StateDirectoryMode = "0700";
+      # It deletes what is gone from the notes: in its own folder, nowhere else.
+      ProtectSystem = "strict";
+      ProtectHome = "read-only";
+      ExecStart = "${lib.getExe pkgs.python3} ${./dev-01-notes-copy.py} ${notes} ${stage}/notes ${lib.escapeShellArgs notePlaces}";
     };
   };
 

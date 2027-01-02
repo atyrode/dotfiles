@@ -2,8 +2,9 @@
 # localhost-only read-only Docker Hub pull-through mirror (tyrode-dev/myParcelle#6267,
 # BP-17b). Asserts:
 #   - every CI host keeps user-940.slice MemoryHigh=28G and MemoryMax=29G;
-#   - ci-03 enables the Phase 1 canary (runnerTmpfsSize = "4g", registryMirror = true),
-#     while ci-01 and ci-02 stay controls until promoted;
+#   - no CI host, as declared, enables either trial (the `/tmp` tmpfs or the
+#     mirror), so all three run alike; the rest is checked on every host with
+#     both switched on, so that they can be tried later:
 #   - bounded `--tmpfs /tmp:rw,exec,nosuid,nodev,size=4g,mode=1777` is passed ONLY
 #     to heavy runner containers, never to DinD engines or light runners, and
 #     fails assertions if zramSwap is disabled;
@@ -16,8 +17,6 @@
 }:
 let
   ciHosts = import ../../fleet/ci-hosts.nix;
-  canaryHost = "ci-03";
-  controlHosts = lib.filter (name: name != canaryHost) ciHosts;
 
   withPilot =
     name:
@@ -60,16 +59,13 @@ let
     slice.MemoryHigh == "28G" && slice.MemoryMax == "29G"
   ) ciHosts;
 
-  canarySplit =
-    nixosConfigs.${canaryHost}.config.myparcelle.ciHost.runnerTmpfsSize == "4g"
-    && nixosConfigs.${canaryHost}.config.myparcelle.ciHost.registryMirror.enable
-    && lib.all (
-      name:
-      nixosConfigs.${name}.config.myparcelle.ciHost.runnerTmpfsSize == null
-      && !nixosConfigs.${name}.config.myparcelle.ciHost.registryMirror.enable
-      && !nixosConfigs.${name}.config.services.dockerRegistry.enable
-      && !(nixosConfigs.${name}.config.systemd.sockets ? myparcelle-ci-registry-mirror)
-    ) controlHosts;
+  trialsOff = lib.all (
+    name:
+    nixosConfigs.${name}.config.myparcelle.ciHost.runnerTmpfsSize == null
+    && !nixosConfigs.${name}.config.myparcelle.ciHost.registryMirror.enable
+    && !nixosConfigs.${name}.config.services.dockerRegistry.enable
+    && !(nixosConfigs.${name}.config.systemd.sockets ? myparcelle-ci-registry-mirror)
+  ) ciHosts;
 
   mirrorContract =
     cfg:
@@ -103,8 +99,8 @@ let
 in
 assert lib.assertMsg sliceMemorySafe
   "every CI host must keep user-940.slice MemoryHigh=28G and MemoryMax=29G";
-assert lib.assertMsg canarySplit
-  "ci-03 must enable the runnerTmpfsSize=4g and registryMirror canary while ci-01 and ci-02 stay controls";
+assert lib.assertMsg trialsOff
+  "no CI host may declare runnerTmpfsSize or registryMirror: the three run alike";
 assert lib.assertMsg tmpfsRequiresZram
   "runnerTmpfsSize must fail assertions when zramSwap.enable is false";
 assert lib.assertMsg (lib.all (name: mirrorContract (withPilot name).config) ciHosts)
@@ -115,34 +111,32 @@ pkgs.runCommand "check-ci-host-runtime"
   }
   ''
     # The static bridge binary lives under libexec/atyrode and has no dynamic interpreter.
-    bridge=${
-      nixosConfigs.${canaryHost}.config.myparcelle.ciHost.registryMirror.bridge
-    }/libexec/atyrode/myparcelle-ci-registry-bridge
+    bridge=${(withPilot "ci-03").config.myparcelle.ciHost.registryMirror.bridge}/libexec/atyrode/myparcelle-ci-registry-bridge
     test -x "$bridge"
     if readelf -l "$bridge" | grep -q 'INTERP'; then
       echo "myparcelle-ci-registry-bridge must be statically linked for Alpine DinD" >&2
       exit 1
     fi
 
-    # Control hosts (ci-01, ci-02): no --tmpfs, public mirror only.
+    # As declared: no --tmpfs, public mirror only.
     ${lib.concatMapStringsSep "\n" (name: ''
       start=${lib.escapeShellArg (startOf nixosConfigs.${name}.config 1)}
       run=$(grep -o '/nix/store/[^ ]*/bin/myparcelle-ci-run-job' "$start" | head -n 1)
       test -r "$run"
       if grep -q -- '--tmpfs' "$run"; then
-        echo "${name}: control host must not pass --tmpfs" >&2
+        echo "${name}: no host may pass --tmpfs" >&2
         exit 1
       fi
       if grep -q -- 'myparcelle-ci-registry-bridge' "$run"; then
-        echo "${name}: control host must not mount registry bridge" >&2
+        echo "${name}: no host may mount the registry bridge" >&2
         exit 1
       fi
       grep -Fq -- 'runner_args+=(--volume "/sys/fs/cgroup/user.slice/user-940.slice/cpu.max:/run/myparcelle-ci/cgroup-parent/cpu.max:ro")' "$run"
       grep -Fq -- 'runner_args+=(--volume "/sys/fs/cgroup/user.slice/user-940.slice/cpu.stat:/run/myparcelle-ci/cgroup-parent/cpu.stat:ro")' "$run"
       grep -Fq '"registry-mirrors":["https://mirror.gcr.io"]' "$run"
-    '') controlHosts}
+    '') ciHosts}
 
-    # Pilot enabled (ci-03 shipped, plus every CI host with pilot enabled):
+    # With both trials switched on, on every CI host:
     #   - heavy runner gets bounded --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g,mode=1777
     #   - DinD engine NEVER gets --tmpfs (no DinD-on-tmpfs)
     #   - light runners NEVER get --tmpfs or registry mounts

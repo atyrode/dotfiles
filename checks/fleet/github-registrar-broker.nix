@@ -248,9 +248,8 @@ assert lib.assertMsg
   ) ciHosts)
   "each account: its host's key alone, from its host's two addresses, one forced command, no TTY or forwarding";
 assert lib.assertMsg (
-  # Slot by slot, the labels the broker registers with are those the CI host's own units mint with; ci-03 has no slot 4.
+  # Slot by slot, the labels the broker registers with are those the CI host's own units mint with.
   sameLabels
-  && !((registrarOf "ci-03").slots ? "4")
   && (registrarOf "ci-01").slots ? "4"
   &&
     (registrarOf "ci-01").releaseFirst.slots == [

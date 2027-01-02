@@ -41,10 +41,13 @@ in
 
     environment = {
       HOME = host.homeDirectory;
-      # Leave GOGC and GOMEMLIMIT at Go's defaults. A low GOMEMLIMIT (previously
-      # 8 GiB with GOGC=50) causes GC thrashing (500-1387% CPU observed) when
-      # fragmented ovnfs spans exceed the limit even after live heap drops
-      # (e.g. 2.9-4.3 GiB live / 10.1-11.5 GiB in use on a 62 GiB RAM host).
+      # A ceiling for peaks only. By default Go may hold about twice its live
+      # heap: 33 GB held with at most 15 GB live, measured on a 62 GiB host.
+      # 24 GiB cuts such peaks and stays far above the live heap on purpose: a
+      # low limit (8 GiB with GOGC=50) made the GC thrash (500-1387% CPU
+      # observed) once fragmented spans exceeded it. Measure again before
+      # lowering this one. GOGC keeps Go's default.
+      GOMEMLIMIT = "24GiB";
       # earlyoom ignore and OOMScoreAdjust = -500 stay unchanged; checkout
       # hygiene and upstream stencil-hq/ovnfs#169 bound real memory growth.
     };

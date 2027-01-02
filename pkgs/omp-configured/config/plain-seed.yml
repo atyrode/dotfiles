@@ -358,7 +358,9 @@ todo:
 stt:
   enabled: true
   submitTrigger: say-submit
-speechgen:
+# One switch for image, speech, audio, video and 3D generation in eval, with
+# no way to allow only some of them. Hosted models can draw on a paid budget.
+media:
   enabled: true
 
 # Pass gh's configuration folder to the Python kernel, as the shell and
